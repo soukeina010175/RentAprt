@@ -90,6 +90,17 @@ def test_email_send_and_auth_failure(tmp_path):
     ok, error = failing.send("s", "b")
     assert not ok and "SMTPAuthenticationError" in error
 
+    class DisconnectOnLoginSMTP(FakeSMTP):
+        def login(self, user, password):
+            raise smtplib.SMTPServerDisconnected("Connection unexpectedly closed")
+
+        def quit(self):
+            raise smtplib.SMTPServerDisconnected("please run connect() first")
+
+    disc = EmailNotifier(settings, smtp_factory=DisconnectOnLoginSMTP)
+    ok, error = disc.send("s", "b")
+    assert not ok and "App Password" in error
+
 
 def test_email_unconfigured(tmp_path):
     ok, error = EmailNotifier(load_settings(env={}, base_dir=tmp_path)).send("s", "b")

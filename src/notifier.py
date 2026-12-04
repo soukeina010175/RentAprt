@@ -275,10 +275,19 @@ class EmailNotifier:
         try:
             server = self._connect()
             try:
-                server.login(s.smtp_username, s.smtp_password)
+                try:
+                    server.login(s.smtp_username, s.smtp_password)
+                except smtplib.SMTPServerDisconnected:
+                    return False, (
+                        "SMTP login rejected and connection closed — for Gmail/Yahoo, "
+                        "use a 16-character App Password (not your normal password) in .env"
+                    )
                 server.sendmail(msg["From"], [recipient], msg.as_string())
             finally:
-                server.quit()
+                try:
+                    server.quit()
+                except smtplib.SMTPException:
+                    pass
         except (smtplib.SMTPException, OSError) as e:
             return False, f"{type(e).__name__}: {e}"
         return True, ""

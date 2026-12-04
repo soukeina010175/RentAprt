@@ -458,6 +458,11 @@ def main():
     st.set_page_config(page_title="Rental Monitor for Aydin Students", layout="wide")
     st.title("🏠 Rental Monitor for Aydin Students")
 
+    from dotenv import load_dotenv
+    env_file = Path(__file__).resolve().parent.parent / ".env"
+    if env_file.exists():
+        load_dotenv(env_file, override=True)
+
     settings = load_settings()
     db_path = settings.db_path
 
