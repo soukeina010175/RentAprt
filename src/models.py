@@ -40,6 +40,8 @@ class ListingDetail:
     floor: str = ""
     neighborhood: str = ""
     district: str = ""
+    lat: Optional[float] = None
+    lon: Optional[float] = None
     updated_date: Optional[str] = None
     photos: List[str] = field(default_factory=list)
 
@@ -66,6 +68,8 @@ class Listing:
     floor: str = ""
     neighborhood: str = ""
     district: str = ""
+    lat: Optional[float] = None
+    lon: Optional[float] = None
     description: str = ""
     photos: List[str] = field(default_factory=list)
     listing_date: Optional[str] = None
@@ -76,11 +80,38 @@ class Listing:
     score: int = 0
     score_breakdown: Dict[str, int] = field(default_factory=dict)
     classification: str = ""
+    below_market: bool = False
+    duplicate_of: Optional[int] = None
+    user_status: str = "NONE"
+    notes: Optional[str] = None
+    first_seen: Optional[str] = None
+    removed_at: Optional[str] = None
     id: Optional[int] = None
 
     @property
     def location(self) -> str:
         return ", ".join(p for p in (self.neighborhood, self.district) if p)
+
+    def days_on_market(self, now=None) -> Optional[int]:
+        """Days elapsed from listing_date (fallback first_seen/updated_date) to removed_at or `now`."""
+        return days_between(self.listing_date or self.first_seen or self.updated_date, self.removed_at, now)
+
+
+def days_between(first_seen: Optional[str], removed_at: Optional[str] = None, now=None) -> Optional[int]:
+    """Days elapsed from ISO timestamp `first_seen` to `removed_at` (or `now`)."""
+    if not first_seen:
+        return None
+    from datetime import datetime, timezone
+    try:
+        start = datetime.fromisoformat(first_seen)
+        end = datetime.fromisoformat(removed_at) if removed_at else (now or datetime.now(timezone.utc))
+        if start.tzinfo is None and end.tzinfo is not None:
+            start = start.replace(tzinfo=end.tzinfo)
+        elif start.tzinfo is not None and end.tzinfo is None:
+            end = end.replace(tzinfo=start.tzinfo)
+        return max(0, (end - start).days)
+    except ValueError:
+        return None
 
 
 @dataclass

@@ -1,0 +1,8 @@
+# Keyword score adjustments (keys are matched after Turkish normalization).
+boosts:
+  "ogrenciye uygun": 3
+  "metrobuse yurume": 2
+
+penalties:
+  "4 depozito": -3
+  "3 depozito": -2

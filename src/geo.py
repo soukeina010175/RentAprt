@@ -4,11 +4,16 @@ Emlakjet does not publish coordinates, so listings are placed at the centroid of
 neighbourhood (mahalle). All coordinates here are approximate. Mahalles missing from the
 table are reported as "location unknown" rather than guessed from the district.
 """
+import logging
 import math
 from typing import Dict, Optional, Tuple
 
+import httpx
+
 from .config import METROBUS_STATIONS
 from .textutil import fold
+
+logger = logging.getLogger(__name__)
 
 WALK_SPEED_KMH = 4.5
 ROAD_DETOUR_FACTOR = 1.25
@@ -73,3 +78,48 @@ def nearest_station(lat: float, lon: float) -> Tuple[str, int]:
 
 def campus_walk_minutes(lat: float, lon: float, campus: Tuple[float, float]) -> int:
     return walking_minutes(haversine_km(lat, lon, *campus))
+
+
+def walking_route_minutes(
+    lat1: float,
+    lon1: float,
+    lat2: float,
+    lon2: float,
+    osrm_url: str = "",
+    ors_api_key: str = "",
+    http: Optional[httpx.Client] = None,
+) -> int:
+    """Real foot-routing duration via OSRM or OpenRouteService, falling back to Haversine."""
+    fallback = walking_minutes(haversine_km(lat1, lon1, lat2, lon2))
+    if not osrm_url and not ors_api_key:
+        return fallback
+    try:
+        client = http or httpx.Client(timeout=8.0)
+        close_after = http is None
+        try:
+            if osrm_url:
+                url = f"{osrm_url.rstrip('/')}/route/v1/foot/{lon1},{lat1};{lon2},{lat2}?overview=false"
+                resp = client.get(url)
+                if resp.status_code == 200:
+                    routes = (resp.json() or {}).get("routes") or []
+                    if routes and routes[0].get("duration") is not None:
+                        return max(1, round(float(routes[0]["duration"]) / 60.0))
+            elif ors_api_key:
+                url = "https://api.openrouteservice.org/v2/directions/foot-walking"
+                resp = client.get(
+                    url,
+                    params={"start": f"{lon1},{lat1}", "end": f"{lon2},{lat2}"},
+                    headers={"Authorization": ors_api_key},
+                )
+                if resp.status_code == 200:
+                    features = (resp.json() or {}).get("features") or []
+                    if features:
+                        dur = ((features[0].get("properties") or {}).get("summary") or {}).get("duration")
+                        if dur is not None:
+                            return max(1, round(float(dur) / 60.0))
+        finally:
+            if close_after:
+                client.close()
+    except (httpx.HTTPError, ValueError, KeyError, TypeError) as e:
+        logger.debug("Routing fallback to haversine: %s", e)
+    return fallback

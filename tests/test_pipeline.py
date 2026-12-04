@@ -18,11 +18,13 @@ WEAK = dict(id="200", price=34000, rooms="1+0", konum="Beşyol Mahallesi, Küç�
 
 class TelegramRecorder:
     def __init__(self, status=200):
-        self.messages, self.status = [], status
+        self.messages, self.methods, self.status = [], [], status
 
     def handler(self, request):
         import json
-        self.messages.append(json.loads(request.content)["text"])
+        payload = json.loads(request.content)
+        self.methods.append(request.url.path.rsplit("/", 1)[-1])
+        self.messages.append(payload.get("text") or payload.get("caption", ""))
         return httpx.Response(self.status, text="{}")
 
 

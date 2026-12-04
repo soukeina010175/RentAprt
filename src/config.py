@@ -60,6 +60,11 @@ class Settings:
     score_daily_digest: int = 65
     max_alerts_per_cycle: int = 10
     daily_digest_hour: int = 20
+    quiet_hours: str = ""
+    max_deposit_months: float = 2.0
+    keywords_path: Optional[Path] = None
+    osrm_url: str = ""
+    ors_api_key: str = ""
 
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
@@ -112,6 +117,7 @@ def load_settings(env: Optional[Mapping[str, str]] = None, base_dir: Path = BASE
 
     rooms = _first(env, "ALLOWED_ROOMS", default="1+0,1+1,2+1")
     watchlist = _first(env, "WATCHLIST_PATH", default="watchlist.txt")
+    keywords = _first(env, "KEYWORDS_PATH", default="keywords.yaml")
 
     return Settings(
         db_path=base_dir / _first(env, "DATABASE_PATH", default="data/rentals.db"),
@@ -129,6 +135,11 @@ def load_settings(env: Optional[Mapping[str, str]] = None, base_dir: Path = BASE
         score_daily_digest=int(_first(env, "SCORE_DAILY_DIGEST", default="65")),
         max_alerts_per_cycle=int(_first(env, "MAX_ALERTS_PER_CYCLE", default="10")),
         daily_digest_hour=int(_first(env, "DAILY_DIGEST_HOUR", default="20")),
+        quiet_hours=_first(env, "QUIET_HOURS", default=""),
+        max_deposit_months=float(_first(env, "MAX_DEPOSIT_MONTHS", default="2")),
+        keywords_path=base_dir / keywords,
+        osrm_url=_first(env, "OSRM_URL", default="").rstrip("/"),
+        ors_api_key=_first(env, "ORS_API_KEY", default=""),
         telegram_bot_token=_first(env, "TELEGRAM_BOT_TOKEN"),
         telegram_chat_id=_first(env, "TELEGRAM_CHAT_ID"),
         smtp_server=_first(env, "SMTP_SERVER", "SMTP_HOST", default="smtp.gmail.com"),

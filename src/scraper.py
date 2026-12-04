@@ -157,6 +157,9 @@ def parse_listing(html: str, final_url: str) -> Tuple[str, Optional[ListingDetai
     offered = estate.get("itemOffered") or {}
     props = _properties(offered)
     address = estate.get("address") or {}
+    geo_node = estate.get("geo") or offered.get("geo") or {}
+    lat = parse_number(geo_node.get("latitude")) if isinstance(geo_node, dict) else None
+    lon = parse_number(geo_node.get("longitude")) if isinstance(geo_node, dict) else None
     images = product.get("image") or []
     if isinstance(images, str):
         images = [images]
@@ -179,6 +182,8 @@ def parse_listing(html: str, final_url: str) -> Tuple[str, Optional[ListingDetai
         floor=str(props.get("bulundugu kat") or props.get("kat") or ""),
         neighborhood=(address.get("streetAddress") or "").strip(),
         district=(address.get("addressLocality") or "").strip(),
+        lat=lat,
+        lon=lon,
         updated_date=parse_turkish_date(props.get("ilan guncelleme tarihi"))
         or parse_turkish_date(estate.get("dateModified")),
         photos=[i for i in images if isinstance(i, str)][:5],

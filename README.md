@@ -39,10 +39,13 @@ are printed to the console instead.
 | `python main.py run-once` | One cycle, then show the dashboard (`run_single_search.bat`) |
 | `python main.py monitor [--interval N]` | Cycle every N minutes + daily digest (`start_monitor.bat`) |
 | `python main.py dashboard [--min-score N]` | Statistics and top listings |
+| `python main.py web [--port 8501]` | Launch the local 5-page Streamlit dashboard (`start_dashboard.bat`) |
+| `python main.py export --format csv\|xlsx [--min-score N]` | Export active listings to CSV or Excel |
+| `python main.py bot` | Run the interactive Telegram bot (`/top`, `/stats`, `/hide`, `/fav`) |
 | `python main.py summary [--send]` | Daily digest; `--send` delivers it via Telegram/email |
 | `python main.py test` | Run the test suite (`pytest`) |
 
-Add listing URLs you want tracked regardless of the feeds to [watchlist.txt](watchlist.txt).
+Add listing URLs you want tracked regardless of the feeds to [watchlist.txt](watchlist.txt), and tune keyword boosts/penalties in [keywords.yaml](keywords.yaml).
 
 ## Alert rules
 
@@ -70,6 +73,11 @@ src/notifier.py      Telegram / email delivery and message formatting
 src/pipeline.py      The monitoring cycle and daily digest
 src/scheduler.py     APScheduler loop (python -m src.scheduler)
 src/dashboard.py     Terminal output
+src/web_dashboard.py Local 5-page Streamlit dashboard (read-only SQLite)
+src/maintenance.py   Daily DB backups, weekly VACUUM, log rotation, CSV/XLSX export
+src/telegram_bot.py  Telegram bot commands (/top, /stats, /hide, /fav) & callbacks
+src/migrate.py       Standalone schema migration helper
+keywords.yaml        Keyword score boosts and penalties
 tests/               pytest suite (offline; real-page fixtures in tests/fixtures)
 hermes/skills/       Hermes agent skill descriptions
 ```

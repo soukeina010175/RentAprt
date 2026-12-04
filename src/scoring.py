@@ -1,6 +1,7 @@
 """Normalisation, eligibility filtering and 0–100 scoring (see docs/ARCHITECTURE.md)."""
 from datetime import date
-from typing import Optional, Tuple
+from pathlib import Path
+from typing import Dict, Optional, Tuple
 
 from . import geo
 from .config import Settings
@@ -65,16 +66,34 @@ def build_listing(item: FeedItem, detail: ListingDetail, settings: Settings) -> 
         floor=detail.floor,
         neighborhood=neighborhood,
         district=district,
+        lat=detail.lat,
+        lon=detail.lon,
         description=detail.description,
         photos=detail.photos,
         listing_date=item.date_posted,
         updated_date=detail.updated_date,
     )
 
-    coords = geo.locate(neighborhood, item.location)
+    coords = (detail.lat, detail.lon) if (detail.lat is not None and detail.lon is not None) else geo.locate(
+        neighborhood, item.location
+    )
     if coords:
-        listing.univ_walk_min = geo.campus_walk_minutes(*coords, settings.campus)
-        listing.metrobus_station, listing.metrobus_walk_min = geo.nearest_station(*coords)
+        if settings.osrm_url or settings.ors_api_key:
+            listing.univ_walk_min = geo.walking_route_minutes(
+                coords[0], coords[1], settings.campus[0], settings.campus[1],
+                osrm_url=settings.osrm_url, ors_api_key=settings.ors_api_key,
+            )
+            station, _ = geo.nearest_station(*coords)
+            listing.metrobus_station = station
+            from .config import METROBUS_STATIONS
+            s_lat, s_lon = METROBUS_STATIONS[station]
+            listing.metrobus_walk_min = geo.walking_route_minutes(
+                coords[0], coords[1], s_lat, s_lon,
+                osrm_url=settings.osrm_url, ors_api_key=settings.ors_api_key,
+            )
+        else:
+            listing.univ_walk_min = geo.campus_walk_minutes(*coords, settings.campus)
+            listing.metrobus_station, listing.metrobus_walk_min = geo.nearest_station(*coords)
     return listing
 
 
@@ -86,6 +105,12 @@ def check_eligibility(listing: Listing, settings: Settings) -> Tuple[bool, str]:
         return False, f"cost {listing.effective_cost:,.0f} TL above {settings.exceptional_budget_limit_tl:,.0f} TL"
     if listing.rooms and listing.rooms not in settings.allowed_rooms:
         return False, f"room layout {listing.rooms} not allowed"
+    if settings.max_deposit_months > 0 and listing.deposit is not None and listing.price > 0:
+        if (listing.deposit / listing.price) > settings.max_deposit_months:
+            return False, (
+                f"deposit {listing.deposit:,.0f} TL exceeds "
+                f"{settings.max_deposit_months:g}x monthly rent"
+            )
     text = fold(f"{listing.title} {listing.description}")
     if contains_any(text, _HARD_RESTRICTIONS):
         return False, "landlord excludes students / single male tenants"
@@ -137,9 +162,35 @@ def _reliability_points(listing: Listing, today: date) -> int:
     return min(10, pts)
 
 
-def score_listing(listing: Listing, settings: Settings, today: Optional[date] = None) -> Listing:
+def load_keywords(path: Optional[Path]) -> Dict[str, int]:
+    """Load boosts and penalties from keywords.yaml as {folded_phrase: delta}."""
+    if not path or not Path(path).exists():
+        return {}
+    import yaml
+    raw = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+    rules: Dict[str, int] = {}
+    for section in ("boosts", "penalties"):
+        entries = raw.get(section) or {}
+        if isinstance(entries, dict):
+            for phrase, pts in entries.items():
+                key = fold(str(phrase))
+                if key:
+                    rules[key] = rules.get(key, 0) + int(pts)
+    return rules
+
+
+def _keyword_points(listing: Listing, rules: Dict[str, int]) -> int:
+    if not rules:
+        return 0
+    text = fold(f"{listing.title} {listing.description}")
+    return sum(pts for phrase, pts in rules.items() if phrase in text)
+
+
+def score_listing(listing: Listing, settings: Settings, today: Optional[date] = None,
+                  keywords: Optional[Dict[str, int]] = None) -> Listing:
     """Fill score, score_breakdown and classification in place and return the listing."""
     today = today or date.today()
+    rules = load_keywords(settings.keywords_path) if keywords is None else keywords
     furnishing = 15 if listing.furnished == FURNISHED else 8 if listing.furnished == PARTIAL else 0
     breakdown = {
         "location_transit": _location_points(listing),
@@ -148,7 +199,10 @@ def score_listing(listing: Listing, settings: Settings, today: Optional[date] = 
         "quality_amenities": _quality_points(listing),
         "reliability_freshness": _reliability_points(listing, today),
     }
-    total = sum(breakdown.values())
+    kw_pts = _keyword_points(listing, rules)
+    if kw_pts:
+        breakdown["keywords"] = kw_pts
+    total = max(0, min(100, sum(breakdown.values())))
     classification = next((label for floor, label in CLASSIFICATIONS if total >= floor), "REJECT")
     if listing.effective_cost > settings.max_budget_tl and total >= settings.score_daily_digest:
         classification = "OVER_BUDGET_EXCEPTIONAL"

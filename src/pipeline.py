@@ -9,8 +9,8 @@ from .config import Settings
 from .database import Database
 from .models import CycleReport, FeedItem, Listing
 from .notifier import (NEW_MATCH, PRICE_DROP, REACTIVATED, EmailNotifier, TelegramNotifier,
-                       format_alert, format_digest, format_email, preview)
-from .scoring import build_listing, check_eligibility, score_listing
+                       format_alert, format_digest, format_email, is_quiet_hour, preview)
+from .scoring import build_listing, check_eligibility, load_keywords, score_listing
 from .scraper import ACTIVE, SOURCE, EmlakjetClient, FetchError, source_id_from_url
 
 logger = logging.getLogger(__name__)
@@ -56,21 +56,30 @@ class Monitor:
     # ---- cycle ----------------------------------------------------------
 
     def run_cycle(self, now: Optional[datetime] = None) -> CycleReport:
+        local_now = now or datetime.now()
         now = now or dbm.utcnow()
         report = CycleReport(started_at=now.isoformat(timespec="seconds"))
         events: List[Event] = []
         seen_ids: set = set()
+        keywords = load_keywords(self.settings.keywords_path)
 
         items = self._collect_items(report)
         report.candidates = len(items)
         for item in items.values():
-            self._process(item, self.db.get_row(item.source, item.source_id), now, report, events, seen_ids)
+            self._process(item, self.db.get_row(item.source, item.source_id), now, report, events, seen_ids,
+                          keywords=keywords)
 
         for row in self.db.stale_active(seen_ids, self.settings.reverify_hours,
                                         self.settings.max_reverify_per_cycle, now):
-            self._process(_item_from_row(row), row, now, report, events, seen_ids, force=True)
+            self._process(_item_from_row(row), row, now, report, events, seen_ids, force=True, keywords=keywords)
 
-        self._dispatch_alerts(events, report)
+        self.db.recompute_below_market()
+        refreshed_events: List[Event] = []
+        for listing, alert_type, old_price in events:
+            latest = self.db.get_listing(listing.id) if listing.id else None
+            refreshed_events.append((latest or listing, alert_type, old_price))
+
+        self._dispatch_alerts(refreshed_events, report, now, local_now)
         self._check_health(report)
 
         report.finished_at = dbm.utcnow().isoformat(timespec="seconds")
@@ -100,7 +109,8 @@ class Monitor:
         return now - verified < timedelta(hours=self.settings.reverify_hours)
 
     def _process(self, item: FeedItem, row: Optional[sqlite3.Row], now: datetime,
-                 report: CycleReport, events: List[Event], seen_ids: set, force: bool = False):
+                 report: CycleReport, events: List[Event], seen_ids: set, force: bool = False,
+                 keywords: Optional[Dict[str, int]] = None):
         s = self.settings
         if row is not None:
             seen_ids.add(row["id"])
@@ -148,12 +158,13 @@ class Monitor:
             logger.debug("Rejected %s: %s", item.url, reason)
             return
 
-        score_listing(listing, s, now.date())
+        score_listing(listing, s, now.date(), keywords=keywords)
         change, old_price = self.db.upsert(listing, now)
         seen_ids.add(listing.id)
         if change == dbm.NEW:
             report.new += 1
-            events.append((listing, NEW_MATCH, None))
+            if listing.duplicate_of is None:
+                events.append((listing, NEW_MATCH, None))
         elif change == dbm.PRICE_DROP:
             report.price_drops += 1
             events.append((listing, PRICE_DROP, old_price))
@@ -166,6 +177,8 @@ class Monitor:
     # ---- alerts ---------------------------------------------------------
 
     def _qualifies(self, listing: Listing, alert_type: str) -> bool:
+        if listing.user_status == "HIDDEN":
+            return False
         if alert_type == PRICE_DROP:
             return listing.score >= self.settings.score_daily_digest
         return (listing.score >= self.settings.score_instant_alert
@@ -177,14 +190,41 @@ class Monitor:
     def _pending_new_matches(self, exclude: set) -> List[Event]:
         """Qualifying active listings whose NEW_MATCH alert was never delivered (e.g. Telegram was down)."""
         pending = []
-        for listing in self.db.active_listings(min_score=self.settings.score_daily_digest):
-            if listing.id in exclude or not self._qualifies(listing, NEW_MATCH):
+        for listing in self.db.active_listings(min_score=self.settings.score_daily_digest, include_hidden=False):
+            if listing.id in exclude or listing.duplicate_of is not None or not self._qualifies(listing, NEW_MATCH):
                 continue
-            if not self.db.was_alerted(listing.id, NEW_MATCH, "telegram"):
+            if not self.db.was_alerted(listing.id, NEW_MATCH, "telegram", include_deferred=True):
                 pending.append((listing, NEW_MATCH, None))
         return pending
 
-    def _dispatch_alerts(self, events: List[Event], report: CycleReport):
+    def _flush_deferred(self, now: datetime) -> int:
+        sent = 0
+        for row in self.db.deferred_alerts("telegram"):
+            if sent >= self.settings.max_alerts_per_cycle:
+                break
+            listing_id = row["listing_id"]
+            listing = self.db.get_listing(listing_id) if listing_id else None
+            if not listing or listing.user_status == "HIDDEN":
+                self.db.resolve_deferred(row["id"], False, "listing missing or hidden")
+                continue
+            alert_type = row["alert_type"]
+            key_price = row["price"]
+            if self.db.was_alerted(listing.id, alert_type, "telegram", key_price):
+                self.db.resolve_deferred(row["id"], False, "already sent")
+                continue
+            old_price = None
+            if alert_type == PRICE_DROP:
+                drop = self.db.price_drop(listing.id)
+                old_price = drop["old_price"] if drop else None
+            text = format_alert(listing, alert_type, old_price, now=now)
+            ok, error = self.telegram.send_listing(listing, text)
+            self.db.resolve_deferred(row["id"], ok, error)
+            sent += ok
+        return sent
+
+    def _dispatch_alerts(self, events: List[Event], report: CycleReport,
+                         now: Optional[datetime] = None, local_now: Optional[datetime] = None):
+        now = now or dbm.utcnow()
         due = [e for e in events if self._qualifies(e[0], e[1])]
         if self.telegram.enabled:
             due += self._pending_new_matches({e[0].id for e in due})
@@ -193,22 +233,29 @@ class Monitor:
         def alert_price(listing: Listing, alert_type: str) -> Optional[float]:
             return listing.price if alert_type != NEW_MATCH else None
 
-        sent = 0
+        quiet = is_quiet_hour(self.settings.quiet_hours, local_now)
+        sent = 0 if quiet or not self.telegram.enabled else self._flush_deferred(now)
         email_batch: List[Tuple[Listing, str]] = []
         for listing, alert_type, old_price in due:
             key_price = alert_price(listing, alert_type)
+            text = format_alert(listing, alert_type, old_price, now=now)
             if self.telegram.enabled:
-                if sent >= self.settings.max_alerts_per_cycle:
-                    break
-                if not self.db.was_alerted(listing.id, alert_type, "telegram", key_price):
-                    ok, error = self.telegram.send(format_alert(listing, alert_type, old_price))
-                    self.db.log_alert(listing.id, alert_type, "telegram", ok, key_price, error)
-                    sent += ok
-                    if not ok:
-                        logger.error("Telegram alert failed for %s: %s", listing.url, error)
+                if quiet:
+                    if not self.db.was_alerted(listing.id, alert_type, "telegram", key_price, include_deferred=True):
+                        self.db.log_alert(listing.id, alert_type, "telegram", False, key_price,
+                                          "quiet hours", status="DEFERRED")
+                else:
+                    if sent >= self.settings.max_alerts_per_cycle:
+                        break
+                    if not self.db.was_alerted(listing.id, alert_type, "telegram", key_price):
+                        ok, error = self.telegram.send_listing(listing, text)
+                        self.db.log_alert(listing.id, alert_type, "telegram", ok, key_price, error)
+                        sent += ok
+                        if not ok:
+                            logger.error("Telegram alert failed for %s: %s", listing.url, error)
             else:
                 print("\n" + "=" * 60 + "\n[Telegram not configured — alert preview]\n"
-                      + preview(format_alert(listing, alert_type, old_price)) + "\n" + "=" * 60)
+                      + preview(text) + "\n" + "=" * 60)
             if (self.email.enabled and self._high_tier(listing, alert_type)
                     and not self.db.was_alerted(listing.id, alert_type, "email", key_price)):
                 email_batch.append((listing, alert_type))
