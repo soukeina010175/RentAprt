@@ -714,7 +714,7 @@ def _page_detail(settings: Settings, db_path: Path, listings: pd.DataFrame,
             st.markdown(f"**Description (EN):** {_translate_tr_to_en(desc)}")
             with st.expander("Original Turkish Description"):
                 st.write(desc)
-        if row["duplicate_of"]:
+        if pd.notna(row["duplicate_of"]):
             st.warning(f"Detected as possible repost of listing ID `{int(row['duplicate_of'])}`.")
 
     with top_r:
