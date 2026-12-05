@@ -692,6 +692,12 @@ def test_geocode_location_local_and_nominatim_fallback(monkeypatch):
     assert res_nom == ("Nişantaşı", (41.055, 28.999))
 
 
+def test_streamlit_entrypoint_imports():
+    import streamlit_app
+    assert callable(streamlit_app.main)
+
+
+
 
 
 

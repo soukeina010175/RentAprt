@@ -2,8 +2,10 @@
 import hashlib
 import json
 import math
+import os
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -237,9 +239,10 @@ def _send_results_panel(settings: Settings, db_path: Path, listing_ids: List[int
         return [by_id[i] for i in target_ids if i in by_id]
 
     with col_mail:
+        public_mode = os.environ.get("PUBLIC_MODE", "").lower() in ("1", "true", "yes")
         recipient = st.text_input(
             "Recipient Email",
-            value=settings.alert_recipient_email,
+            value="" if public_mode else settings.alert_recipient_email,
             placeholder="you@example.com",
             key=f"{key_prefix}_email",
         ).strip()
@@ -934,10 +937,19 @@ def main():
         st.sidebar.success(st.session_state["last_search_summary"])
 
     if not db_path.exists():
-        st.warning(f"Database not found at `{db_path}`. Click **Refresh Search (Live)** in the sidebar or run `python main.py run-once`.")
-        return
+        Database(db_path)
 
     listings, price_hist, alerts, runs = _load_tables(db_path)
+    if listings.empty:
+        st.info("👋 **Welcome to Istanbul Rental Monitor!** No listings loaded yet.")
+        if st.button("⚡ Quick Load (Top Feeds — ~10s)", type="primary"):
+            with st.spinner("Fetching initial live listings..."):
+                quick_settings = replace(settings, feeds=settings.feeds[:3], airbnb_feeds=settings.airbnb_feeds[:1])
+                db = Database(db_path)
+                with EmlakjetClient(quick_settings) as client:
+                    report = Monitor(quick_settings, db, client, TelegramNotifier(quick_settings), EmailNotifier(quick_settings)).run_cycle()
+            st.session_state["last_search_summary"] = report.summary()
+            st.rerun()
     if not listings.empty:
         walk_vals = []
         for _, r in listings.iterrows():
