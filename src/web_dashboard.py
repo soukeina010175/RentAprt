@@ -463,7 +463,7 @@ def _page_explorer(settings: Settings, db_path: Path, listings: pd.DataFrame):
         return
 
     source_opts = sorted(
-        set(listings["source"].dropna().unique().tolist()) | {"Emlakjet", "Airbnb", "Sahibinden", "Hepsiemlak", "Zingat"}
+        set(listings["source"].dropna().unique().tolist()) | {"Emlakjet", "Airbnb"} | set(EXTERNAL_SOURCES)
     )
     statuses = sorted(listings["status"].dropna().unique().tolist())
     default_statuses = ["ACTIVE"] if "ACTIVE" in statuses else statuses
@@ -624,6 +624,14 @@ def _page_explorer(settings: Settings, db_path: Path, listings: pd.DataFrame):
         f"Showing **{len(df)}** of {len(listings)} listings — **View (EN)** opens English details + photos; "
         "**Open** opens the original listing."
     )
+    if sel_source:
+        missing_sources = [s for s in sel_source if df[df["source"] == s].empty]
+        if missing_sources:
+            st.info(
+                f"No listings found for **{', '.join(missing_sources)}** with the current filters. "
+                "Note: **Emlakjet** and **Airbnb** are fetched automatically; **Sahibinden / Hepsiemlak / Zingat** "
+                "block automated scraping (Cloudflare) — add listings from them using **➕ Add Listing from Other Websites** above."
+            )
     df = df.copy()
     df["deal"] = df["below_market_flag"].map(lambda v: "🔥 Deal" if v else "")
     df["user_status_badge"] = df["user_status"].fillna("NONE")
