@@ -192,11 +192,18 @@ class Settings:
         ]
 
     def airbnb_feed_urls(self) -> List[Tuple[str, str]]:
-        """(label, url) for every Airbnb search feed (TRY)."""
+        """(label, url) for every Airbnb search feed (30-night stay, TRY, capped at budget limit)."""
         if not self.airbnb_enabled:
             return []
+        from datetime import date, timedelta
+        d1 = (date.today() + timedelta(days=7)).isoformat()
+        d2 = (date.today() + timedelta(days=37)).isoformat()
+        cap = int(self.exceptional_budget_limit_tl)
         return [
-            (label, f"https://www.airbnb.com/s/{slug}/homes?currency=TRY")
+            (
+                label,
+                f"https://www.airbnb.com/s/{slug}/homes?checkin={d1}&checkout={d2}&currency=TRY&price_max={cap}",
+            )
             for slug, label in self.airbnb_feeds
         ]
 
