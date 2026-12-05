@@ -462,7 +462,9 @@ def _page_explorer(settings: Settings, db_path: Path, listings: pd.DataFrame):
         st.info("No listings in database yet.")
         return
 
-    source_opts = sorted(set(listings["source"].dropna().unique().tolist()) | {"Emlakjet", "Airbnb"})
+    source_opts = sorted(
+        set(listings["source"].dropna().unique().tolist()) | {"Emlakjet", "Airbnb", "Sahibinden", "Hepsiemlak", "Zingat"}
+    )
     statuses = sorted(listings["status"].dropna().unique().tolist())
     default_statuses = ["ACTIVE"] if "ACTIVE" in statuses else statuses
     user_statuses = sorted(listings["user_status"].fillna("NONE").unique().tolist())
