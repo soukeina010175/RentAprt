@@ -24,7 +24,7 @@ def render_listings(listings: Sequence[Listing]) -> str:
         f"{p.metrobus_walk_min}m" if p.metrobus_walk_min is not None else "-",
         p.title[:34],
     ] for p in listings]
-    headers = ["ID", "Score", "Class", "Area", "Rooms", "TL/mo", "Furn", "IAU", "Mbus", "Title"]
+    headers = ["ID", "Score", "Class", "Area", "Rooms", "TL/mo", "Furn", "Target", "Mbus", "Title"]
     return _table(headers, rows)
 
 

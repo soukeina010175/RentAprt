@@ -107,8 +107,9 @@ def format_alert(listing: Listing, alert_type: str, old_price: Optional[float] =
     if dom is not None:
         dom_text = " | أُدرج اليوم" if dom == 0 else f" | منذ {dom} يوم"
 
+    stamp = now or datetime.now()
     lines = [
-        f"⏱️ <code>{datetime.now():%Y-%m-%d %H:%M}</code>",
+        f"⏱️ <code>{stamp:%Y-%m-%d %H:%M}</code>",
         header,
         "",
         f"⭐ <b>التقييم:</b> <code>{listing.score}/100</code> — <b>[{_e(listing.classification)}]</b>",
@@ -125,7 +126,7 @@ def format_alert(listing: Listing, alert_type: str, old_price: Optional[float] =
         f"🛋️ <b>مفروشة:</b> {_furnished_text(listing.furnished)}",
         price_block.rstrip("\n"),
         f"💵 <b>التأمين (Depozito):</b> {_money(listing.deposit)}",
-        f"🎓 <b>جامعة أيدن:</b> {_minutes(listing.univ_walk_min)}",
+        f"📍 <b>الموقع المستهدف:</b> {_minutes(listing.univ_walk_min)}",
         f"🚇 <b>المتروباص{station}:</b> {_minutes(listing.metrobus_walk_min)}",
         f"📅 <b>آخر تحديث للإعلان:</b> <code>{_e(listing.updated_date or listing.listing_date or 'غير محدد')}</code>{dom_text}",
         "",

@@ -379,14 +379,17 @@ class Database:
         return flagged
 
     def stale_active(self, seen_ids: set, older_than_hours: float, limit: int,
-                     now: Optional[datetime] = None) -> List[sqlite3.Row]:
+                     now: Optional[datetime] = None, source: Optional[str] = "Emlakjet") -> List[sqlite3.Row]:
         """Active listings not seen this cycle whose last verification is older than the cutoff."""
         cutoff = _iso((now or utcnow()) - timedelta(hours=older_than_hours))
+        sql = "SELECT * FROM listings WHERE status = ? AND last_verified < ?"
+        params: List[Any] = [ACTIVE, cutoff]
+        if source:
+            sql += " AND source = ?"
+            params.append(source)
+        sql += " ORDER BY last_verified"
         with self.connect() as conn:
-            rows = conn.execute(
-                "SELECT * FROM listings WHERE status = ? AND last_verified < ? ORDER BY last_verified",
-                (ACTIVE, cutoff),
-            ).fetchall()
+            rows = conn.execute(sql, params).fetchall()
         return [r for r in rows if r["id"] not in seen_ids][:limit]
 
     def active_listings(self, min_score: int = 0, limit: Optional[int] = None,

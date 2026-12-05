@@ -318,6 +318,11 @@ def test_streamlit_dashboard_renders_all_five_pages(tmp_path, monkeypatch):
         classification="EXCELLENT", below_market=True,
     ), T0)
     monkeypatch.setenv("DATABASE_PATH", str(db_path))
+    monkeypatch.setenv("STREAMLIT_BROWSER_GATHER_USAGE_STATS", "false")
+    monkeypatch.setattr(
+        httpx, "get",
+        lambda *args, **kwargs: (_ for _ in ()).throw(httpx.ConnectError("offline test")),
+    )
 
     app_file = Path(__file__).resolve().parent.parent / "src" / "web_dashboard.py"
     at = AppTest.from_file(str(app_file), default_timeout=30).run()
@@ -377,4 +382,321 @@ def test_dashboard_photo_fetch_uses_emlakjet_referer_and_translate_fallback(monk
     assert data == b"JPEGDATA"
     assert seen_headers.get("Referer") == "https://www.emlakjet.com/"
     assert web_dashboard._translate_tr_to_en("Kiralık Daire") == "Kiralık Daire"
+
+    web_dashboard._fetch_photos_concurrent.clear()
+    batch = web_dashboard._fetch_photos_concurrent(
+        ("https://imaj.emlakjet.com/listing/1/0.jpg", "https://imaj.emlakjet.com/listing/1/1.jpg"), "UA"
+    )
+    assert batch == [b"JPEGDATA", b"JPEGDATA"]
+
+
+def test_format_alert_uses_passed_now_and_scraper_parses_image_objects():
+    from src.scraper import parse_listing
+
+    fixed = datetime(2026, 11, 5, 9, 30, tzinfo=timezone.utc)
+    listing = Listing(
+        source="Emlakjet", source_id="99", url="https://x/ilan/a-99",
+        title="Test Flat", price=22000, effective_cost=22000,
+        score=80, classification="VERY_GOOD",
+    )
+    msg = format_alert(listing, NEW_MATCH, now=fixed)
+    assert "2026-11-05 09:30" in msg
+
+    ld = json.dumps({
+        "@context": "https://schema.org",
+        "@graph": [
+            {
+                "@type": "Product",
+                "name": "Test 1+1",
+                "image": [
+                    {"@type": "ImageObject", "url": "https://img/1.jpg"},
+                    {"@type": "ImageObject", "contentUrl": "https://img/2.jpg"},
+                    "https://img/3.jpg",
+                ],
+                "offers": {"@type": "Offer", "price": 22000, "availability": "https://schema.org/InStock"},
+            }
+        ],
+    })
+    html = f'<html><head><title>1+1 Kiralık</title><script type="application/ld+json">{ld}</script></head></html>'
+    status, detail, _ = parse_listing(html, "https://www.emlakjet.com/ilan/test-99")
+    assert status == "ACTIVE" and detail is not None
+    assert detail.photos == ["https://img/1.jpg", "https://img/2.jpg", "https://img/3.jpg"]
+
+
+def test_reactivated_duplicate_suppresses_alert(tmp_path, site):
+    from tests.test_pipeline import TelegramRecorder, build, publish
+
+    s = load_settings(env={"REQUEST_DELAY_SECONDS": "0", "TELEGRAM_BOT_TOKEN": "tok", "TELEGRAM_CHAT_ID": "1"},
+                      base_dir=tmp_path)
+    tg = TelegramRecorder()
+    monitor = build(s, site, tg)
+
+    orig = dict(id="100", price=21000, rooms="1+1", name="Beşyol Eşyalı 1+1 Kiralık Daire")
+    dup = dict(id="101", price=21000, rooms="1+1", name="Beşyol Eşyalı 1+1 Kiralık Daire")
+    publish(site, orig, dup)
+    monitor.run_cycle(T0)
+    assert len(tg.messages) == 1  # dup suppressed on NEW
+
+    # Remove dup, then reactivate it
+    site.set_listing("101", status=404)
+    site.feeds.clear()
+    monitor.run_cycle(T0 + timedelta(hours=7))
+    assert monitor.db.get_listing(2) is not None
+
+    publish(site, dup)
+    r3 = monitor.run_cycle(T0 + timedelta(hours=14))
+    assert r3.reactivated == 1
+    assert len(tg.messages) == 1  # REACTIVATED also suppressed for duplicate_of
+
+
+def test_telegram_bot_deals_visited_note_and_top_details(tmp_path):
+    from src.telegram_bot import TelegramBot
+
+    s = load_settings(env={"TELEGRAM_BOT_TOKEN": "tok", "TELEGRAM_CHAT_ID": "42"}, base_dir=tmp_path)
+    db = Database(s.db_path)
+    db.upsert(Listing(
+        source="Emlakjet", source_id="1", url="https://x/1", title="Deal Studio",
+        price=19000, effective_cost=19000, rooms="1+0", univ_walk_min=6,
+        neighborhood="Beşyol Mahallesi", score=88, classification="EXCELLENT", below_market=True,
+    ), T0)
+    db.upsert(Listing(
+        source="Emlakjet", source_id="2", url="https://x/2", title="Regular Flat",
+        price=26000, effective_cost=26000, rooms="1+1", univ_walk_min=12,
+        neighborhood="Kartaltepe", score=80, classification="VERY_GOOD", below_market=False,
+    ), T0)
+
+    bot = TelegramBot(s, db, telegram=TelegramNotifier(s))
+    top_msg = bot.handle_command("/top")
+    assert "1+0" in top_msg and "🎓 6m" in top_msg
+
+    deals_msg = bot.handle_command("/deals")
+    assert "Deal Studio" in deals_msg
+    assert "Regular Flat" not in deals_msg
+
+    visited_msg = bot.handle_command("/visited 1")
+    assert "1" in visited_msg and db.get_listing(1).user_status == "VISITED"
+
+    note_msg = bot.handle_command("/note 1 Quiet top floor")
+    assert "1" in note_msg
+    stored = db.get_listing(1)
+    assert stored.user_status == "VISITED" and stored.notes == "Quiet top floor"
+
+
+def test_airbnb_listing_parse_save_and_stale_sweep_exclusion(tmp_path):
+    from src import web_dashboard
+    from src.scraper import AIRBNB_SOURCE, airbnb_id_from_url, parse_airbnb_meta
+
+    assert airbnb_id_from_url("https://www.airbnb.com/rooms/98765432?adults=1") == "98765432"
+    assert airbnb_id_from_url("https://www.emlakjet.com/ilan/foo-123") is None
+
+    html = (
+        '<html><head>'
+        '<meta property="og:title" content="Sunny Studio near Florya"/>'
+        '<meta property="og:description" content="Great for students"/>'
+        '<meta property="og:image" content="https://a0.muscache.com/im/1.jpg"/>'
+        '</head></html>'
+    )
+    meta = parse_airbnb_meta(html)
+    assert meta["title"] == "Sunny Studio near Florya"
+    assert meta["image"] == "https://a0.muscache.com/im/1.jpg"
+
+    s = load_settings(base_dir=tmp_path)
+    saved = web_dashboard._save_airbnb_listing(
+        s, s.db_path,
+        url="https://www.airbnb.com/rooms/98765432",
+        title="Sunny Studio near Florya",
+        monthly_cost=24000,
+        rooms="1+0",
+        area_m2=40,
+        neighborhood="Beşyol",
+        furnished_code=FURNISHED,
+        bills_included=True,
+        photo_url="https://a0.muscache.com/im/1.jpg",
+        notes="Ask host for monthly discount",
+    )
+    assert saved.source == AIRBNB_SOURCE
+    assert saved.source_id == "98765432"
+    assert saved.score > 0
+    assert saved.univ_walk_min is not None
+
+    db = Database(s.db_path)
+    # Airbnb listing should NOT be picked up by Emlakjet stale_active sweep
+    stale = db.stale_active(set(), older_than_hours=0, limit=10, now=T0 + timedelta(days=30))
+    assert stale == []
+
+
+def test_multi_source_detection_external_meta_and_expanded_locations(tmp_path):
+    from src import geo, web_dashboard
+    from src.config import EMLAKJET_FEEDS, METROBUS_STATIONS
+    from src.scraper import detect_source_and_id, parse_external_meta
+
+    assert len(EMLAKJET_FEEDS) >= 12
+    assert "Yenibosna" in METROBUS_STATIONS and "Avcılar Merkez" in METROBUS_STATIONS
+    for name in ("Ataköy", "Yeşilyurt", "Bahçelievler", "Gümüşpala", "Ambarlı", "Esenyurt", "Güzelyurt"):
+        assert geo.locate(name) is not None
+
+    assert detect_source_and_id("https://www.sahibinden.com/ilan/emlak-konut-kiralik-1198765432/detay") == (
+        "Sahibinden", "1198765432"
+    )
+    assert detect_source_and_id("https://www.hepsiemlak.com/istanbul-kucukcekmece-kiralik/daire/12345-678") == (
+        "Hepsiemlak", "12345-678"
+    )
+    assert detect_source_and_id("https://www.zingat.com/kiralik-daire-554433i") == ("Zingat", "554433")
+
+    html = (
+        '<html><head><meta property="og:title" content="Ataköy 1+1 Kiralık"/>'
+        '<script type="application/ld+json">'
+        '{"@type":"Apartment","name":"Ataköy 1+1","floorSize":{"value":60},"offers":{"price":"28000"}}'
+        '</script></head></html>'
+    )
+    meta = parse_external_meta(html)
+    assert meta["price"] == 28000.0 and meta["area_m2"] == 60.0 and meta["rooms"] == "1+1"
+
+    s = load_settings(base_dir=tmp_path)
+    saved = web_dashboard._save_external_listing(
+        s, s.db_path,
+        url="https://www.sahibinden.com/ilan/emlak-konut-kiralik-1198765432/detay",
+        title="Ataköy Metro Yakını 1+1",
+        monthly_cost=28000,
+        rooms="1+1",
+        area_m2=60,
+        neighborhood="Ataköy",
+        furnished_code=FURNISHED,
+        bills_included=False,
+    )
+    assert saved.source == "Sahibinden"
+    assert saved.source_id == "1198765432"
+    assert saved.univ_walk_min is not None and saved.metrobus_station is not None
+
+
+def test_airbnb_feed_parsing_and_pipeline_ingestion(tmp_path, site):
+    import base64
+    from src.scraper import AIRBNB_SOURCE, parse_airbnb_feed
+    from tests.test_pipeline import TelegramRecorder, build
+
+    encoded_id = base64.b64encode(b"DemandStayListing:1557996432698677805").decode("ascii")
+    payload = {
+        "niobeClientData": [[
+            "StaysSearch",
+            {"data": {"presentation": {"staysSearch": {"results": {"searchResults": [
+                {
+                    "__typename": "StaySearchResult",
+                    "title": "Apartment in Florya",
+                    "subtitle": "1+1 Balcony Apartment near IAU",
+                    "demandStayListing": {
+                        "id": encoded_id,
+                        "location": {"coordinate": {"latitude": 40.985, "longitude": 28.792}},
+                    },
+                    "structuredContent": {"primaryLine": [{"body": "1 bedroom"}]},
+                    "structuredDisplayPrice": {
+                        "primaryLine": {"price": "₺4,500", "qualifier": "for 5 nights"}
+                    },
+                    "contextualPictures": [
+                        {"picture": "https://a0.muscache.com/im/pictures/1.jpg"},
+                    ],
+                }
+            ]}}}}}
+        ]]
+    }
+    html = f'<html><body><script id="data-deferred-state-0" type="application/json">{json.dumps(payload)}</script></body></html>'
+
+    parsed = parse_airbnb_feed(html, "Airbnb Florya")
+    assert len(parsed) == 1
+    item, detail = parsed[0]
+    assert item.source == AIRBNB_SOURCE
+    assert item.source_id == "1557996432698677805"
+    assert item.price == 27000.0  # 4500 / 5 * 30
+    assert item.rooms == "1+1"
+    assert detail.lat == 40.985 and detail.lon == 28.792
+
+    # Feed into Monitor.run_cycle via FakeSite
+    orig_handler = site.handler
+    def airbnb_handler(request):
+        if "airbnb.com" in str(request.url) and "Florya" in str(request.url):
+            return httpx.Response(200, text=html)
+        return orig_handler(request)
+
+    site.handler = airbnb_handler
+    s = load_settings(env={"REQUEST_DELAY_SECONDS": "0"}, base_dir=tmp_path)
+    tg = TelegramRecorder()
+    monitor = build(s, site, tg)
+    report = monitor.run_cycle(T0)
+    assert report.new >= 1
+    row = monitor.db.get_row(AIRBNB_SOURCE, "1557996432698677805")
+    assert row is not None and row["price"] == 27000.0 and row["lat"] == 40.985
+
+
+def test_floor_extraction_and_classification():
+    from src.textutil import classify_floor, extract_floor_from_text
+
+    assert extract_floor_from_text("Beşyol 3. Kat 1+1 Daire") == "3. Kat"
+    assert extract_floor_from_text("Kiralık Bodrum Kat Daire") == "Bodrum Kat"
+    assert classify_floor("", "Kiralık Bodrum Kat Daire") == "Ground / Basement"
+    assert classify_floor("2. Kat") == "Low (1–2)"
+    assert classify_floor("4. Kat") == "Mid (3–5)"
+    assert classify_floor("8. Kat") == "High (6+)"
+    assert classify_floor("") == "Unknown"
+
+
+def test_kitchen_and_amenity_detection():
+    from src.textutil import detect_amenities, detect_kitchen_type
+
+    assert detect_kitchen_type("Ayrı mutfaklı geniş 2+1 daire") == "Separate"
+    assert detect_kitchen_type("Amerikan mutfaklı stüdyo") == "Kitchenette / Open"
+    assert detect_kitchen_type("Kiralık daire") == "Unknown"
+
+    tags = detect_amenities(
+        title="Klimalı otoparklı lüks 1+1",
+        description="Site içi güvenlik, fiber internet, beyaz eşya, Aqua Florya AVM yanı, sahile yakın",
+        elevator=True,
+        balcony=True,
+        bills_included=True,
+        metrobus_walk_min=5,
+    )
+    for expected in ("ac", "parking", "security", "internet", "appliances", "near_mall", "near_coast",
+                     "elevator", "balcony", "bills", "near_metrobus"):
+        assert expected in tags
+
+
+def test_days_between_handles_nan_and_mixed_removed_at(tmp_path):
+    from src import web_dashboard
+    from src.models import days_between
+
+    assert days_between(float("nan"), float("nan")) is None
+    assert days_between("2026-10-01", float("nan"), now=T0) == 29
+
+    db_path = tmp_path / "mixed.db"
+    db = Database(db_path)
+    db.upsert(Listing(source="Emlakjet", source_id="1", url="https://x/1", title="Active", price=20000, effective_cost=20000), T0)
+    db.upsert(Listing(source="Emlakjet", source_id="2", url="https://x/2", title="Removed", price=20000, effective_cost=20000), T0)
+    db.set_status(2, REMOVED, "HTTP 410", T0 + timedelta(days=2))
+
+    listings, _, _, _ = web_dashboard._load_tables(db_path)
+    assert len(listings) == 2
+    assert listings["days_on_market"].notna().all()
+
+
+def test_geocode_location_local_and_nominatim_fallback(monkeypatch):
+    from src import web_dashboard
+
+    web_dashboard._geocode_location.clear()
+    res_local = web_dashboard._geocode_location("Taksim")
+    assert res_local is not None and "Taksim" in res_local[0]
+
+    def fake_get(url, params=None, headers=None, timeout=5.0):
+        return httpx.Response(200, json=[{"lat": "41.055", "lon": "28.999", "display_name": "Nişantaşı, Şişli, Istanbul"}])
+
+    monkeypatch.setattr(web_dashboard.httpx, "get", fake_get)
+    web_dashboard._geocode_location.clear()
+    res_nom = web_dashboard._geocode_location("Some Custom Landmark")
+    assert res_nom == ("Nişantaşı", (41.055, 28.999))
+
+
+
+
+
+
+
+
+
 

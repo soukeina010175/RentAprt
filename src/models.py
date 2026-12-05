@@ -99,12 +99,13 @@ class Listing:
 
 def days_between(first_seen: Optional[str], removed_at: Optional[str] = None, now=None) -> Optional[int]:
     """Days elapsed from ISO timestamp `first_seen` to `removed_at` (or `now`)."""
-    if not first_seen:
+    if not isinstance(first_seen, str) or not first_seen.strip():
         return None
     from datetime import datetime, timezone
     try:
         start = datetime.fromisoformat(first_seen)
-        end = datetime.fromisoformat(removed_at) if removed_at else (now or datetime.now(timezone.utc))
+        has_removed = isinstance(removed_at, str) and bool(removed_at.strip())
+        end = datetime.fromisoformat(removed_at) if has_removed else (now or datetime.now(timezone.utc))
         if start.tzinfo is None and end.tzinfo is not None:
             start = start.replace(tzinfo=end.tzinfo)
         elif start.tzinfo is not None and end.tzinfo is None:

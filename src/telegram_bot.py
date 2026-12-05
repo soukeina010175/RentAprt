@@ -13,6 +13,23 @@ from .notifier import TelegramNotifier
 logger = logging.getLogger(__name__)
 
 
+_STATUS_CMDS = {
+    "/hide": ("HIDDEN", "🙈 تم إخفاء الإعلان <code>{id}</code> وإيقاف تنبيهاته."),
+    "/fav": ("FAVOURITE", "❤️ تم حفظ الإعلان <code>{id}</code> في المفضلة."),
+    "/visited": ("VISITED", "👀 تم تعليم الإعلان <code>{id}</code> كـ تمت زيارته."),
+}
+
+
+def _format_listing_line(p) -> str:
+    deal = " 🔥" if p.below_market else ""
+    walk = f"{p.univ_walk_min}m" if p.univ_walk_min is not None else "?"
+    return (
+        f"• <b>[{p.id}]</b> {p.score}/100{deal} | {p.effective_cost:,.0f} TL | "
+        f"{html.escape(p.rooms or '?')} | 🎓 {walk} | {html.escape(p.neighborhood or 'Istanbul')}\n"
+        f'  <a href="{html.escape(p.url, quote=True)}">{html.escape(p.title[:55])}</a>'
+    )
+
+
 class TelegramBot:
     def __init__(self, settings: Settings, db: Database, telegram: Optional[TelegramNotifier] = None,
                  http: Optional[httpx.Client] = None):
@@ -39,9 +56,12 @@ class TelegramBot:
             return (
                 "🤖 <b>Hermes Bot Commands</b>\n"
                 "• /top [N] — أفضل العروض النشطة\n"
+                "• /deals [N] — عروض أقل من متوسط السوق (BELOW_MARKET)\n"
                 "• /stats — إحصائيات قاعدة البيانات\n"
                 "• /fav &lt;id&gt; — إضافة للمفضلة\n"
-                "• /hide &lt;id&gt; — إخفاء وإيقاف التنبيهات"
+                "• /visited &lt;id&gt; — تعليم كـ تمت زيارته\n"
+                "• /hide &lt;id&gt; — إخفاء وإيقاف التنبيهات\n"
+                "• /note &lt;id&gt; &lt;text&gt; — حفظ ملاحظة على الإعلان"
             )
 
         if cmd == "/top":
@@ -52,13 +72,21 @@ class TelegramBot:
             if not top:
                 return "لا توجد شقق نشطة حالياً."
             lines = [f"🏆 <b>أفضل {len(top)} عروض حالياً:</b>", ""]
-            for p in top:
-                deal = " 🔥" if p.below_market else ""
-                lines.append(
-                    f"• <b>[{p.id}]</b> {p.score}/100{deal} | {p.effective_cost:,.0f} TL | "
-                    f"{html.escape(p.neighborhood or 'Istanbul')}\n"
-                    f'  <a href="{html.escape(p.url, quote=True)}">{html.escape(p.title[:55])}</a>'
-                )
+            lines.extend(_format_listing_line(p) for p in top)
+            return "\n".join(lines)
+
+        if cmd == "/deals":
+            limit = 5
+            if len(parts) > 1 and parts[1].isdigit():
+                limit = max(1, min(10, int(parts[1])))
+            deals = [
+                p for p in self.db.active_listings(min_score=0, include_hidden=False)
+                if p.below_market
+            ][:limit]
+            if not deals:
+                return "لا توجد صفقات أقل من متوسط السوق حالياً."
+            lines = [f"🔥 <b>أفضل {len(deals)} صفقات أقل من السوق:</b>", ""]
+            lines.extend(_format_listing_line(p) for p in deals)
             return "\n".join(lines)
 
         if cmd == "/stats":
@@ -71,20 +99,27 @@ class TelegramBot:
                 f"• المتوسط: {s['average_cost']:,} TL | الأدنى: {s['lowest_cost']:,} TL"
             )
 
-        if cmd in ("/hide", "/fav"):
+        if cmd in _STATUS_CMDS:
             if len(parts) < 2 or not parts[1].isdigit():
                 return f"الاستخدام: <code>{cmd} &lt;listing_id&gt;</code>"
             listing_id = int(parts[1])
             listing = self.db.get_listing(listing_id)
             if not listing:
                 return f"❌ لم يتم العثور على الإعلان رقم <code>{listing_id}</code>."
-            status = "HIDDEN" if cmd == "/hide" else "FAVOURITE"
+            status, tmpl = _STATUS_CMDS[cmd]
             self.db.set_user_status(listing_id, status)
-            return (
-                f"🙈 تم إخفاء الإعلان <code>{listing_id}</code> وإيقاف تنبيهاته."
-                if status == "HIDDEN"
-                else f"❤️ تم حفظ الإعلان <code>{listing_id}</code> في المفضلة."
-            )
+            return tmpl.format(id=listing_id)
+
+        if cmd == "/note":
+            note_parts = (text or "").strip().split(maxsplit=2)
+            if len(note_parts) < 3 or not note_parts[1].isdigit():
+                return "الاستخدام: <code>/note &lt;listing_id&gt; &lt;text&gt;</code>"
+            listing_id = int(note_parts[1])
+            listing = self.db.get_listing(listing_id)
+            if not listing:
+                return f"❌ لم يتم العثور على الإعلان رقم <code>{listing_id}</code>."
+            self.db.set_user_status(listing_id, listing.user_status or "NONE", note_parts[2])
+            return f"📝 تم حفظ الملاحظة للإعلان <code>{listing_id}</code>."
 
         return "أمر غير معروف. اكتب /help لعرض الأوامر المتاحة."
 

@@ -1,4 +1,5 @@
-"""Emlakjet scraping: neighbourhood feeds and individual listing pages (via schema.org JSON-LD)."""
+"""Emlakjet and Airbnb scraping: neighbourhood feeds and individual listing pages."""
+import base64
 import json
 import logging
 import re
@@ -10,11 +11,13 @@ from bs4 import BeautifulSoup
 
 from .config import Settings
 from .models import FURNISHED, PARTIAL, UNFURNISHED, FeedItem, ListingDetail
-from .textutil import fold, normalize_rooms, parse_number
+from .textutil import extract_floor_from_text, fold, normalize_rooms, parse_number
 
 logger = logging.getLogger(__name__)
 
 SOURCE = "Emlakjet"
+AIRBNB_SOURCE = "Airbnb"
+EXTERNAL_SOURCES = ("Airbnb", "Sahibinden", "Hepsiemlak", "Zingat", "Custom")
 BASE_URL = "https://www.emlakjet.com"
 
 ACTIVE, INACTIVE = "ACTIVE", "INACTIVE"
@@ -35,6 +38,201 @@ class FetchError(Exception):
 def source_id_from_url(url: str) -> Optional[str]:
     match = re.search(r"/ilan/[^?#]*?-(\d+)/?(?:[?#]|$)", url)
     return match.group(1) if match else None
+
+
+def airbnb_id_from_url(url: str) -> Optional[str]:
+    match = re.search(r"/rooms/(\d+)", url or "")
+    return match.group(1) if match else None
+
+
+def detect_source_and_id(url: str) -> Tuple[str, Optional[str]]:
+    """Infer (source_name, source_id) from a listing URL across supported portals."""
+    u = (url or "").strip()
+    low = u.lower()
+    if "airbnb." in low:
+        return AIRBNB_SOURCE, airbnb_id_from_url(u)
+    if "sahibinden.com" in low:
+        m = re.search(r"-(\d{6,})(?:/detay)?(?:[?#]|$)", u) or re.search(r"/(\d{6,})(?:[/?#]|$)", u)
+        return "Sahibinden", (m.group(1) if m else None)
+    if "hepsiemlak.com" in low:
+        m = re.search(r"/(\d+-\d+)(?:[/?#]|$)", u) or re.search(r"-(\d{5,})(?:[/?#]|$)", u)
+        return "Hepsiemlak", (m.group(1) if m else None)
+    if "zingat.com" in low:
+        m = re.search(r"-(\d+)i(?:[/?#]|$)", u) or re.search(r"-(\d{5,})(?:[/?#]|$)", u)
+        return "Zingat", (m.group(1) if m else None)
+    if "emlakjet.com" in low:
+        return SOURCE, source_id_from_url(u)
+    return "Custom", None
+
+
+def parse_external_meta(html: str) -> Dict[str, Any]:
+    """Extract best-effort OpenGraph + JSON-LD metadata from an external listing page."""
+    soup = BeautifulSoup(html or "", "html.parser")
+    meta: Dict[str, Any] = {}
+    for prop, key in (("og:title", "title"), ("og:description", "description"), ("og:image", "image")):
+        tag = soup.find("meta", property=prop) or soup.find("meta", attrs={"name": prop})
+        val = (tag.get("content") or "").strip() if tag else ""
+        if val:
+            meta[key] = val
+    if "title" not in meta and soup.title:
+        t = soup.title.get_text(strip=True)
+        if t:
+            meta["title"] = t
+
+    for node in _json_ld_nodes(soup):
+        offer = node.get("offers")
+        if isinstance(offer, dict) and "price" not in meta:
+            p = parse_number(offer.get("price"))
+            if p and p > 0:
+                meta["price"] = p
+        if "rooms" not in meta:
+            r = normalize_rooms(node.get("name")) or normalize_rooms(meta.get("title"))
+            if r:
+                meta["rooms"] = r
+        fs = node.get("floorSize")
+        if isinstance(fs, dict) and "area_m2" not in meta:
+            a = parse_number(fs.get("value"))
+            if a and a > 0:
+                meta["area_m2"] = a
+    return meta
+
+
+def parse_airbnb_meta(html: str) -> Dict[str, Any]:
+    """Backwards-compatible alias for parse_external_meta."""
+    return parse_external_meta(html)
+
+
+def _find_airbnb_results(obj: Any) -> Optional[List[Dict[str, Any]]]:
+    if isinstance(obj, dict):
+        sr = obj.get("searchResults")
+        if isinstance(sr, list):
+            return sr
+        for v in obj.values():
+            found = _find_airbnb_results(v)
+            if found is not None:
+                return found
+    elif isinstance(obj, list):
+        for v in obj:
+            found = _find_airbnb_results(v)
+            if found is not None:
+                return found
+    return None
+
+
+def _decode_airbnb_id(encoded_id: str) -> Optional[str]:
+    if not encoded_id:
+        return None
+    if encoded_id.isdigit():
+        return encoded_id
+    try:
+        decoded = base64.b64decode(encoded_id + "==").decode("utf-8", errors="ignore")
+        m = re.search(r"(\d{5,})", decoded)
+        return m.group(1) if m else None
+    except Exception:
+        return None
+
+
+def _airbnb_monthly_price(price_node: Dict[str, Any]) -> Optional[float]:
+    primary = (price_node or {}).get("primaryLine") or {}
+    raw_price = parse_number(primary.get("price") or primary.get("discountedPrice") or primary.get("originalPrice"))
+    if not raw_price or raw_price <= 0:
+        return None
+    qual = fold(primary.get("qualifier") or "")
+    if "month" in qual or "ay" in qual:
+        return round(raw_price, 0)
+    if "night" in qual or "gece" in qual:
+        m = re.search(r"(\d+)", qual)
+        nights = int(m.group(1)) if m else 1
+        return round(raw_price / max(1, nights) * 30.0, 0)
+    return round(raw_price, 0)
+
+
+def _airbnb_rooms(item: Dict[str, Any], title: str) -> Optional[str]:
+    sc = (item.get("structuredContent") or {}).get("primaryLine") or []
+    parts = [str(x.get("body") or "") for x in sc if isinstance(x, dict)]
+    joined = fold(" ".join([title] + parts))
+    if "studio" in joined or "studyo" in joined:
+        return "1+0"
+    r = normalize_rooms(joined)
+    if r:
+        return r
+    m = re.search(r"(\d+)\s*(?:bedroom|yatak odasi)", joined)
+    if m:
+        return f"{m.group(1)}+1"
+    if any(w in joined for w in ("apartment", "flat", "condo", "daire", "home")):
+        return "1+1"
+    return None
+
+
+def parse_airbnb_feed(html: str, feed_label: str = "") -> List[Tuple[FeedItem, ListingDetail]]:
+    """Extract (FeedItem, ListingDetail) pairs from an Airbnb search page's deferred state."""
+    soup = BeautifulSoup(html or "", "html.parser")
+    results: List[Dict[str, Any]] = []
+    for script in soup.find_all("script", id=re.compile(r"^data-deferred-state")):
+        try:
+            data = json.loads(script.string or "")
+        except (json.JSONDecodeError, TypeError):
+            continue
+        found = _find_airbnb_results(data)
+        if found:
+            results.extend(found)
+
+    parsed: List[Tuple[FeedItem, ListingDetail]] = []
+    default_nh = feed_label.replace("Airbnb ", "").strip() if feed_label else ""
+    for item in results:
+        if not isinstance(item, dict):
+            continue
+        dm = item.get("demandStayListing") or {}
+        source_id = _decode_airbnb_id(str(dm.get("id") or "")) or str(item.get("propertyId") or "")
+        if not source_id or not source_id.isdigit():
+            continue
+        price = _airbnb_monthly_price(item.get("structuredDisplayPrice") or {})
+        if not price:
+            continue
+        title = (item.get("subtitle") or item.get("title") or "").strip()
+        if not title:
+            nl = item.get("nameLocalized") or {}
+            title = str(nl.get("localizedStringWithTranslationPreference") or f"Airbnb {source_id}").strip()
+        coord = ((dm.get("location") or {}).get("coordinate") or {})
+        lat = parse_number(coord.get("latitude"))
+        lon = parse_number(coord.get("longitude"))
+        pics = [
+            p.get("picture") for p in (item.get("contextualPictures") or [])
+            if isinstance(p, dict) and isinstance(p.get("picture"), str)
+        ][:5]
+        rooms = _airbnb_rooms(item, title)
+        header_title = str(item.get("title") or "")
+        neighborhood = default_nh
+        m_in = re.search(r"\bin\s+(.+)$", header_title, flags=re.IGNORECASE)
+        if m_in and m_in.group(1).strip().lower() not in ("istanbul", "türkiye", "turkey"):
+            neighborhood = m_in.group(1).strip()
+
+        url = f"https://www.airbnb.com/rooms/{source_id}"
+        feed_item = FeedItem(
+            source=AIRBNB_SOURCE,
+            source_id=source_id,
+            url=url,
+            title=title,
+            price=price,
+            rooms=rooms,
+            location=f"{neighborhood}, Istanbul" if neighborhood else "Istanbul",
+            feed_label=feed_label or AIRBNB_SOURCE,
+        )
+        detail = ListingDetail(
+            title=title,
+            price=price,
+            currency="TRY",
+            description=f"{header_title} — {title}".strip(" —"),
+            rooms=rooms,
+            furnished=FURNISHED,
+            neighborhood=neighborhood,
+            district="Istanbul",
+            lat=lat,
+            lon=lon,
+            photos=pics,
+        )
+        parsed.append((feed_item, detail))
+    return parsed
 
 
 def parse_turkish_date(text: Optional[str]) -> Optional[str]:
@@ -161,8 +359,18 @@ def parse_listing(html: str, final_url: str) -> Tuple[str, Optional[ListingDetai
     lat = parse_number(geo_node.get("latitude")) if isinstance(geo_node, dict) else None
     lon = parse_number(geo_node.get("longitude")) if isinstance(geo_node, dict) else None
     images = product.get("image") or []
-    if isinstance(images, str):
+    if isinstance(images, (str, dict)):
         images = [images]
+    photo_urls: List[str] = []
+    for img in images:
+        if isinstance(img, str) and img:
+            photo_urls.append(img)
+        elif isinstance(img, dict):
+            u = img.get("url") or img.get("contentUrl")
+            if isinstance(u, str) and u:
+                photo_urls.append(u)
+        if len(photo_urls) >= 5:
+            break
     age = parse_number(props.get("bina yasi"))
 
     detail = ListingDetail(
@@ -179,14 +387,17 @@ def parse_listing(html: str, final_url: str) -> Tuple[str, Optional[ListingDetai
         aidat=parse_number(props.get("aidat")),
         deposit=parse_number(props.get("depozito")),
         building_age=int(age) if age is not None else None,
-        floor=str(props.get("bulundugu kat") or props.get("kat") or ""),
+        floor=(
+            str(props.get("bulundugu kat") or props.get("kat") or "").strip()
+            or extract_floor_from_text(f"{product.get('name', '')} {product.get('description', '')}")
+        ),
         neighborhood=(address.get("streetAddress") or "").strip(),
         district=(address.get("addressLocality") or "").strip(),
         lat=lat,
         lon=lon,
         updated_date=parse_turkish_date(props.get("ilan guncelleme tarihi"))
         or parse_turkish_date(estate.get("dateModified")),
-        photos=[i for i in images if isinstance(i, str)][:5],
+        photos=photo_urls,
     )
     return ACTIVE, detail, "active"
 
@@ -219,7 +430,7 @@ class EmlakjetClient:
     def __exit__(self, *exc):
         self.close()
 
-    def _get(self, url: str) -> httpx.Response:
+    def _get(self, url: str, headers: Optional[Dict[str, str]] = None) -> httpx.Response:
         last_error = ""
         for attempt in range(self._retries + 1):
             wait = self.settings.request_delay_seconds - (time.monotonic() - self._last_request)
@@ -227,7 +438,7 @@ class EmlakjetClient:
                 self._sleep(wait)
             self._last_request = time.monotonic()
             try:
-                resp = self.http.get(url)
+                resp = self.http.get(url, headers=headers)
             except httpx.HTTPError as e:
                 last_error = f"{type(e).__name__}: {e}"
             else:
@@ -243,6 +454,12 @@ class EmlakjetClient:
         if resp.status_code != 200:
             raise FetchError(f"{url}: HTTP {resp.status_code}")
         return parse_feed(resp.text, label)
+
+    def fetch_airbnb_feed(self, url: str, label: str = "") -> List[Tuple[FeedItem, ListingDetail]]:
+        resp = self._get(url, headers={"Accept-Language": "en-US,en;q=0.9"})
+        if resp.status_code != 200:
+            raise FetchError(f"{url}: HTTP {resp.status_code}")
+        return parse_airbnb_feed(resp.text, label)
 
     def fetch_listing(self, url: str) -> Tuple[str, Optional[ListingDetail], str]:
         resp = self._get(url)

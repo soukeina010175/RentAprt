@@ -8,16 +8,85 @@ from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
-# Istanbul Aydın University — Florya campus, Beşyol Mah. (approximate)
+# Default target anchor (approximate) — configurable in .env or dashboard sidebar
 DEFAULT_CAMPUS = (40.9936, 28.7972)
+
+# Selectable target locations ("Near What") in the dashboard
+TARGET_ANCHORS: Dict[str, Tuple[float, float]] = {
+    # --- West Side & Metrobüs / Marmaray Hubs ---
+    "Beşyol / Florya": (40.9936, 28.7972),
+    "Sefaköy Metrobüs": (41.0005, 28.8030),
+    "Cennet Mahallesi Metrobüs": (40.9895, 28.7812),
+    "Küçükçekmece Marmaray / Metrobüs": (40.9902, 28.7715),
+    "Florya (Aqua Florya / Sahil)": (40.9742, 28.7885),
+    "Yeşilköy (Sahil / Marmaray)": (40.9620, 28.8250),
+    "Bakırköy (Özgürlük Meydanı / Marmaray)": (40.9800, 28.8720),
+    "Şirinevler / Ataköy Metro & Metrobüs": (40.9922, 28.8465),
+    "Yenibosna Metro & Metrobüs": (40.9990, 28.8315),
+    "Avcılar Merkez Metrobüs": (40.9795, 28.7215),
+    "Güzelyurt / Haramidere (Esenyurt)": (41.0055, 28.6650),
+    "Esenyurt Meydan": (41.0285, 28.6760),
+    "Beylikdüzü (Marmara Park)": (41.0068, 28.6558),
+    "Beylikdüzü Sondurak (TÜYAP)": (41.0238, 28.6275),
+    "Büyükçekmece Sahil": (41.0196, 28.5833),
+    "Halkalı / Atakent": (41.0280, 28.7780),
+    "Halkalı Marmaray": (41.0175, 28.7655),
+    "Bahçeşehir (Gölet)": (41.0695, 28.6865),
+    "Başakşehir / Mall of İstanbul": (41.0632, 28.8075),
+    # --- Central & Bosphorus / Asian Side ---
+    "Cevizlibağ Metrobüs / Tram": (41.0155, 28.9185),
+    "Zeytinburnu": (40.9944, 28.9042),
+    "Merter / Güngören": (41.0065, 28.8930),
+    "Fatih / Aksaray": (41.0115, 28.9525),
+    "Yenikapı Transfer Hub": (41.0050, 28.9518),
+    "Karaköy / Eminönü": (41.0225, 28.9745),
+    "Taksim / Beyoğlu": (41.0370, 28.9850),
+    "Nişantaşı / Osmanbey": (41.0525, 28.9890),
+    "Mecidiyeköy / Şişli": (41.0665, 28.9920),
+    "Zincirlikuyu Metrobüs / Metro": (41.0672, 29.0125),
+    "Beşiktaş": (41.0422, 29.0077),
+    "Levent / 4. Levent": (41.0825, 29.0115),
+    "Maslak": (41.1085, 29.0205),
+    "Kadıköy": (40.9904, 29.0290),
+    "Üsküdar": (41.0255, 29.0155),
+    "Ataşehir (Finans Merkezi)": (40.9945, 29.1085),
+    "Maltepe / Bostancı": (40.9535, 29.0955),
+    # --- Universities ---
+    "İstanbul Üniversitesi (Avcılar)": (40.9862, 28.7248),
+    "İstanbul Üniversitesi (Beyazıt)": (41.0122, 28.9638),
+    "İstanbul Gelişim Üniversitesi (Avcılar)": (40.9963, 28.7042),
+    "İstanbul Kültür Üniversitesi (Yenibosna)": (40.9912, 28.8315),
+    "İstanbul Aydın Üniversitesi (Florya)": (40.9936, 28.7972),
+    "Sabahattin Zaim Üniversitesi (Halkalı)": (41.0338, 28.7865),
+    "Esenyurt Üniversitesi": (41.0332, 28.6785),
+    "Beykent Üniversitesi (Beylikdüzü)": (41.0085, 28.6378),
+    "Biruni Üniversitesi (Zeytinburnu)": (41.0038, 28.9185),
+    "İstinye Üniversitesi (Topkapı)": (41.0168, 28.9145),
+    "Medipol Üniversitesi (Bağcılar)": (41.0460, 28.8440),
+    "Yıldız Teknik Üniversitesi (Davutpaşa)": (41.0255, 28.8895),
+    "Yıldız Teknik Üniversitesi (Beşiktaş)": (41.0518, 29.0108),
+    "İTÜ (Maslak)": (41.1055, 29.0235),
+    "Boğaziçi Üniversitesi (Hisarüstü)": (41.0845, 29.0510),
+    "Bahçeşehir Üniversitesi (Beşiktaş)": (41.0422, 29.0092),
+    "Bilgi Üniversitesi (Santralistanbul)": (41.0665, 28.9465),
+    "Marmara Üniversitesi (Göztepe)": (40.9865, 29.0535),
+    "Koç Üniversitesi (Sarıyer)": (41.2055, 29.0735),
+}
 
 # Metrobüs stations closest to the campus (approximate coordinates)
 METROBUS_STATIONS: Dict[str, Tuple[float, float]] = {
     "Sefaköy": (41.0005, 28.8030),
     "Beşyol": (40.9928, 28.7958),
     "Florya": (40.9880, 28.7885),
+    "İBB Sosyal Tesisler": (40.9852, 28.7860),
     "Cennet Mahallesi": (40.9895, 28.7812),
     "Küçükçekmece": (40.9902, 28.7715),
+    "Avcılar Merkez": (40.9795, 28.7215),
+    "Saadetdere": (40.9960, 28.6980),
+    "Haramidere": (41.0028, 28.6788),
+    "Güzelyurt": (41.0055, 28.6650),
+    "Yenibosna": (40.9990, 28.8315),
+    "Şirinevler": (40.9922, 28.8465),
 }
 
 # Emlakjet neighbourhood feeds (slug, label), ordered by proximity to the campus
@@ -27,7 +96,27 @@ EMLAKJET_FEEDS: List[Tuple[str, str]] = [
     ("istanbul-bakirkoy-senlikkoy-mahallesi", "Florya / Şenlikköy"),
     ("istanbul-kucukcekmece-cennet-mahallesi", "Cennet"),
     ("istanbul-kucukcekmece-inonu-mahallesi", "Sefaköy / İnönü"),
+    ("istanbul-kucukcekmece-kemalpasa-mahallesi", "Kemalpaşa"),
+    ("istanbul-kucukcekmece-tevfikbey-mahallesi", "Tevfikbey"),
+    ("istanbul-kucukcekmece-halkali-merkez-mahallesi", "Halkalı Merkez"),
+    ("istanbul-bakirkoy-yesilkoy-mahallesi", "Yeşilköy"),
+    ("istanbul-bahcelievler-yenibosna-merkez-mahallesi", "Yenibosna"),
+    ("istanbul-bahcelievler-sirinevler-mahallesi", "Şirinevler"),
+    ("istanbul-avcilar-merkez-mahallesi", "Avcılar Merkez"),
+    ("istanbul-esenyurt-saadetdere-mahallesi", "Esenyurt / Saadetdere"),
+    ("istanbul-esenyurt-guzelyurt-mahallesi", "Esenyurt / Güzelyurt"),
+    ("istanbul-esenyurt-cumhuriyet-mahallesi", "Esenyurt / Cumhuriyet"),
+    ("istanbul-esenyurt", "Esenyurt"),
     ("istanbul-kucukcekmece", "Küçükçekmece"),
+    ("istanbul-bakirkoy", "Bakırköy"),
+]
+
+# Airbnb search feeds around the campus (slug, label)
+AIRBNB_FEEDS: List[Tuple[str, str]] = [
+    ("Florya--Istanbul--Turkey", "Airbnb Florya"),
+    ("Kucukcekmece--Istanbul--Turkey", "Airbnb Küçükçekmece"),
+    ("Bakirkoy--Istanbul--Turkey", "Airbnb Bakırköy"),
+    ("Esenyurt--Istanbul--Turkey", "Airbnb Esenyurt"),
 ]
 
 
@@ -87,6 +176,8 @@ class Settings:
         "(KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
     )
     feeds: List[Tuple[str, str]] = field(default_factory=lambda: list(EMLAKJET_FEEDS))
+    airbnb_enabled: bool = True
+    airbnb_feeds: List[Tuple[str, str]] = field(default_factory=lambda: list(AIRBNB_FEEDS))
 
     @property
     def telegram_enabled(self) -> bool:
@@ -98,6 +189,15 @@ class Settings:
         return [
             (label, f"https://www.emlakjet.com/kiralik-daire/{slug}/?fiyat=0-{cap}")
             for slug, label in self.feeds
+        ]
+
+    def airbnb_feed_urls(self) -> List[Tuple[str, str]]:
+        """(label, url) for every Airbnb search feed (TRY)."""
+        if not self.airbnb_enabled:
+            return []
+        return [
+            (label, f"https://www.airbnb.com/s/{slug}/homes?currency=TRY")
+            for slug, label in self.airbnb_feeds
         ]
 
 
@@ -154,4 +254,5 @@ def load_settings(env: Optional[Mapping[str, str]] = None, base_dir: Path = BASE
         reverify_hours=float(_first(env, "REVERIFY_HOURS", default="6")),
         max_reverify_per_cycle=int(_first(env, "MAX_REVERIFY_PER_CYCLE", default="10")),
         watchlist_path=base_dir / watchlist,
+        airbnb_enabled=_bool(_first(env, "AIRBNB_ENABLED", default="true")),
     )

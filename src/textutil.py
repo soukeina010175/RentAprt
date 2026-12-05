@@ -53,3 +53,104 @@ def normalize_rooms(text: Optional[str]) -> Optional[str]:
     if "studyo" in folded or "studio" in folded:
         return "1+0"
     return None
+
+
+def extract_floor_from_text(text: Optional[str]) -> str:
+    """Extract a floor description like '3. Kat' or 'Bodrum Kat' from title/description."""
+    folded = fold(text)
+    if not folded:
+        return ""
+    for phrase, label in (
+        ("bodrum", "Bodrum Kat"),
+        ("kot ", "Kot"),
+        ("yuksek giris", "Yüksek Giriş"),
+        ("bahce kat", "Bahçe Katı"),
+        ("giris kat", "Giriş Kat"),
+        ("zemin kat", "Zemin Kat"),
+        ("cati kat", "Çatı Katı"),
+        ("teras kat", "Teras Katı"),
+    ):
+        if phrase in folded:
+            return label
+    m = re.search(r"\b(\d{1,2})\.\s*kat\b", folded)
+    if m:
+        return f"{m.group(1)}. Kat"
+    return ""
+
+
+def classify_floor(floor: Optional[str], fallback_text: Optional[str] = None) -> str:
+    """Bucket a floor string into Ground/Basement, Low (1-2), Mid (3-5), High (6+), or Unknown."""
+    raw = (floor or "").strip() or extract_floor_from_text(fallback_text)
+    folded = fold(raw)
+    if not folded:
+        return "Unknown"
+    if any(k in folded for k in ("bodrum", "kot", "giris", "zemin", "bahce", "0.")):
+        return "Ground / Basement"
+    if any(k in folded for k in ("cati", "teras", "penthouse")):
+        return "High (6+)"
+    m = re.search(r"\b(\d{1,2})\b", folded)
+    if m:
+        num = int(m.group(1))
+        if num <= 0:
+            return "Ground / Basement"
+        if num <= 2:
+            return "Low (1–2)"
+        if num <= 5:
+            return "Mid (3–5)"
+        return "High (6+)"
+    return "Unknown"
+
+
+def detect_kitchen_type(text: Optional[str]) -> str:
+    """Return 'Separate', 'Kitchenette / Open', or 'Unknown' from Turkish/English text."""
+    folded = fold(text)
+    if not folded:
+        return "Unknown"
+    if any(k in folded for k in ("ayri mutfak", "kapali mutfak", "separate kitchen")):
+        return "Separate"
+    if any(k in folded for k in ("amerikan mutfak", "acik mutfak", "kitchenette", "acik mutfakli")):
+        return "Kitchenette / Open"
+    return "Unknown"
+
+
+def detect_amenities(
+    title: Optional[str],
+    description: Optional[str],
+    heating: Optional[str] = "",
+    elevator=None,
+    balcony=None,
+    bills_included=None,
+    metrobus_walk_min=None,
+) -> set:
+    """Return a set of normalized amenity/nearby tags for a listing."""
+    folded = fold(f"{title or ''} {description or ''} {heating or ''}")
+    tags = set()
+    if elevator or "asansor" in folded:
+        tags.add("elevator")
+    if balcony or "balkon" in folded or "teras" in folded:
+        tags.add("balcony")
+    if bills_included or any(k in folded for k in ("faturalar dahil", "fatura dahil")):
+        tags.add("bills")
+    if any(k in folded for k in ("klima", "klimali", "air condition", "a/c")):
+        tags.add("ac")
+    if any(k in folded for k in ("otopark", "garaj", "parking")):
+        tags.add("parking")
+    if any(k in folded for k in ("guvenlik", "site ici", "site icerisinde", "24 saat", "kamera")):
+        tags.add("security")
+    if any(k in folded for k in ("beyaz esya", "buzdolabi", "camasir", "bulasik")):
+        tags.add("appliances")
+    if any(k in folded for k in ("fiber", "internet", "wifi", "wi-fi")):
+        tags.add("internet")
+    if any(k in folded for k in ("evcil hayvan", "pet friendly")):
+        tags.add("pets")
+    if (metrobus_walk_min is not None and metrobus_walk_min <= 10) or "metrobus" in folded:
+        tags.add("near_metrobus")
+    if any(k in folded for k in ("metro", "marmaray", "tramvay")):
+        tags.add("near_metro")
+    if any(k in folded for k in ("avm", "alisveris", "aqua florya", "flyinn", "pelican", "torium", "marmara park", "mall")):
+        tags.add("near_mall")
+    if any(k in folded for k in ("deniz", "sahil", "park", "yesil alan")):
+        tags.add("near_coast")
+    if any(k in folded for k in ("bodrum", "kot")):
+        tags.add("underground")
+    return tags

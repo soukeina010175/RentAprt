@@ -7,7 +7,7 @@ from typing import Dict, List, Optional, Tuple
 from . import database as dbm
 from .config import Settings
 from .database import Database
-from .models import CycleReport, FeedItem, Listing
+from .models import CycleReport, FeedItem, Listing, ListingDetail
 from .notifier import (NEW_MATCH, PRICE_DROP, REACTIVATED, EmailNotifier, TelegramNotifier,
                        format_alert, format_digest, format_email, is_quiet_hour, preview)
 from .scoring import build_listing, check_eligibility, load_keywords, score_listing
@@ -63,11 +63,11 @@ class Monitor:
         seen_ids: set = set()
         keywords = load_keywords(self.settings.keywords_path)
 
-        items = self._collect_items(report)
+        items, details = self._collect_items(report)
         report.candidates = len(items)
-        for item in items.values():
+        for key, item in items.items():
             self._process(item, self.db.get_row(item.source, item.source_id), now, report, events, seen_ids,
-                          keywords=keywords)
+                          keywords=keywords, prefetched_detail=details.get(key))
 
         for row in self.db.stale_active(seen_ids, self.settings.reverify_hours,
                                         self.settings.max_reverify_per_cycle, now):
@@ -87,8 +87,9 @@ class Monitor:
         logger.info("Cycle finished: %s", report.summary())
         return report
 
-    def _collect_items(self, report: CycleReport) -> Dict[str, FeedItem]:
-        items: Dict[str, FeedItem] = {}
+    def _collect_items(self, report: CycleReport) -> Tuple[Dict[Tuple[str, str], FeedItem], Dict[Tuple[str, str], ListingDetail]]:
+        items: Dict[Tuple[str, str], FeedItem] = {}
+        details: Dict[Tuple[str, str], ListingDetail] = {}
         for label, url in self.settings.feed_urls():
             report.feeds_checked += 1
             try:
@@ -99,10 +100,24 @@ class Monitor:
                 continue
             logger.info("Feed %s: %d listings", label, len(found))
             for item in found:
-                items.setdefault(item.source_id, item)
+                items.setdefault((item.source, item.source_id), item)
+        for label, url in self.settings.airbnb_feed_urls():
+            report.feeds_checked += 1
+            try:
+                found_ab = self.client.fetch_airbnb_feed(url, label)
+            except FetchError as e:
+                report.feeds_failed += 1
+                logger.warning("Airbnb feed %s failed: %s", label, e)
+                continue
+            logger.info("Feed %s: %d listings", label, len(found_ab))
+            for item, detail in found_ab:
+                key = (item.source, item.source_id)
+                if key not in items:
+                    items[key] = item
+                    details[key] = detail
         for item in read_watchlist(self.settings):
-            items.setdefault(item.source_id, item)
-        return items
+            items.setdefault((item.source, item.source_id), item)
+        return items, details
 
     def _is_fresh(self, row: sqlite3.Row, now: datetime) -> bool:
         verified = datetime.fromisoformat(row["last_verified"])
@@ -110,7 +125,8 @@ class Monitor:
 
     def _process(self, item: FeedItem, row: Optional[sqlite3.Row], now: datetime,
                  report: CycleReport, events: List[Event], seen_ids: set, force: bool = False,
-                 keywords: Optional[Dict[str, int]] = None):
+                 keywords: Optional[Dict[str, int]] = None,
+                 prefetched_detail: Optional[ListingDetail] = None):
         s = self.settings
         if row is not None:
             seen_ids.add(row["id"])
@@ -132,12 +148,15 @@ class Monitor:
                 report.rejected += 1
             return
 
-        try:
-            status, detail, reason = self.client.fetch_listing(item.url)
-        except FetchError as e:
-            report.errors += 1
-            logger.warning("Could not verify %s: %s", item.url, e)
-            return
+        if prefetched_detail is not None:
+            status, detail, reason = ACTIVE, prefetched_detail, "active"
+        else:
+            try:
+                status, detail, reason = self.client.fetch_listing(item.url)
+            except FetchError as e:
+                report.errors += 1
+                logger.warning("Could not verify %s: %s", item.url, e)
+                return
         report.verified += 1
 
         if status != ACTIVE:
@@ -172,7 +191,8 @@ class Monitor:
             report.price_increases += 1
         elif change == dbm.REACTIVATED:
             report.reactivated += 1
-            events.append((listing, REACTIVATED, None))
+            if listing.duplicate_of is None:
+                events.append((listing, REACTIVATED, None))
 
     # ---- alerts ---------------------------------------------------------
 

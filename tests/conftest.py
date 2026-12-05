@@ -94,6 +94,10 @@ class FakeSite:
         self.requests.append(url)
         if url == BASE + "/":
             return httpx.Response(200, text="<html><head><title>Emlakjet</title></head></html>")
+        if "airbnb.com" in url:
+            if self.feed_status != 200:
+                return httpx.Response(self.feed_status)
+            return httpx.Response(200, text="<html></html>")
         if "/kiralik-daire/" in url:
             if self.feed_status != 200:
                 return httpx.Response(self.feed_status)
